@@ -139,13 +139,15 @@ For the full keyboard interaction taxonomy — when to use `send_message` vs `se
 
 ## Tool usage: `set_commands` and slash-command handling
 
-The server registers four built-in commands (`/session`, `/voice`, `/version`, `/shutdown`) automatically on startup. These are always present in the Telegram `/` autocomplete menu.
-
-Agents **should not** register additional slash commands by default. The built-in set covers the essential operations:
+The server registers four built-in commands automatically on startup. These are always present in the Telegram `/` autocomplete menu:
 - `/session` — session recording controls (mode switch, dump)
 - `/voice` — TTS voice picker (wizard-style panel)
 - `/version` — server version and build info
 - `/shutdown` — clean server shutdown with auto-restart
+
+A fifth command, `/governor`, is dynamically added when two or more sessions are active and removed when the session count drops back to one. It presents an inline keyboard for switching which session is the governor.
+
+Agents **should not** register additional slash commands by default. The built-in set covers the essential operations.
 
 If a workflow genuinely needs a custom command (rare), use `set_commands` to add it. Built-in commands are always preserved — passing `[]` clears only agent-registered commands.
 

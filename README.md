@@ -137,7 +137,7 @@ Paste `LOOP-PROMPT.md` into your AI assistant's chat. It connects, announces its
 
 ### Utilities
 
-`get_me` · `get_chat` · `get_agent_guide` · `get_debug_log` · `set_reaction` · `set_commands` · `set_topic` · `set_default_animation` · `set_voice` · `download_file` · `transcribe_voice` · `shutdown`
+`get_me` · `get_chat` · `get_agent_guide` · `get_debug_log` · `set_reaction` · `set_commands` · `set_topic` · `set_default_animation` · `set_voice` · `download_file` · `transcribe_voice` · `notify_shutdown_warning` · `shutdown`
 
 ---
 
@@ -213,7 +213,7 @@ Five MCP resources available to any client:
 
 ```text
 ghcr.io/electricessence/telegram-bridge-mcp:latest
-ghcr.io/electricessence/telegram-bridge-mcp:4.1.0
+ghcr.io/electricessence/telegram-bridge-mcp:4.2.0
 ```
 
 Replace the `node` command in any host config above with:
