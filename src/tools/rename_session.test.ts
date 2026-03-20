@@ -6,13 +6,42 @@ const mocks = vi.hoisted(() => ({
   renameSession: vi.fn(),
   validateSession: vi.fn().mockReturnValue(true),
   requestOperatorApproval: vi.fn().mockResolvedValue("approved"),
+  getSession: vi.fn().mockReturnValue(undefined),
+  getSessionAnnouncementMessage: vi.fn().mockReturnValue(undefined),
+  activeSessionCount: vi.fn().mockReturnValue(1),
+  deliverServiceMessage: vi.fn().mockReturnValue(true),
+  editMessageText: vi.fn().mockResolvedValue(undefined),
+  resolveChat: vi.fn().mockReturnValue(42),
+  bypassProxy: vi.fn().mockImplementation((fn: () => Promise<unknown>) => fn()),
 }));
 
 vi.mock("../session-manager.js", () => ({
   listSessions: mocks.listSessions,
   renameSession: mocks.renameSession,
   validateSession: mocks.validateSession,
+  getSession: mocks.getSession,
+  getSessionAnnouncementMessage: mocks.getSessionAnnouncementMessage,
+  activeSessionCount: () => mocks.activeSessionCount(),
 }));
+
+vi.mock("../session-queue.js", () => ({
+  deliverServiceMessage: mocks.deliverServiceMessage,
+}));
+
+vi.mock("../outbound-proxy.js", () => ({
+  bypassProxy: mocks.bypassProxy,
+}));
+
+vi.mock("../telegram.js", async (importActual) => {
+  const actual = await importActual<Record<string, unknown>>();
+  return {
+    ...actual,
+    getApi: () => ({
+      editMessageText: mocks.editMessageText,
+    }),
+    resolveChat: () => mocks.resolveChat(),
+  };
+});
 
 vi.mock("../built-in-commands.js", () => ({
   requestOperatorApproval: mocks.requestOperatorApproval,
@@ -256,5 +285,98 @@ describe("rename_session tool", () => {
     expect(isError(result)).toBe(true);
     expect(JSON.stringify(result)).toContain("NAME_CONFLICT");
     expect(mocks.requestOperatorApproval).not.toHaveBeenCalled();
+  });
+
+  // =========================================================================
+  // Nametag attribution (task 027)
+  // =========================================================================
+
+  it("approval prompt includes nametag in single-session mode", async () => {
+    mocks.activeSessionCount.mockReturnValue(1);
+    mocks.listSessions.mockReturnValue([{ sid: 1, name: "Primary", color: "🟦" }]);
+    mocks.renameSession.mockReturnValue({ old_name: "Primary", new_name: "Scout" });
+
+    await call({ identity: [1, 111111], new_name: "Scout" });
+
+    const prompt = mocks.requestOperatorApproval.mock.calls[0]![0] as string;
+    expect(prompt).toContain("🟦");
+    expect(prompt).toContain("🤖");
+    expect(prompt).toContain("`Primary`");
+  });
+
+  it("approval prompt does not manually add nametag in multi-session mode (proxy handles it)", async () => {
+    mocks.activeSessionCount.mockReturnValue(2);
+    mocks.listSessions.mockReturnValue([
+      { sid: 1, name: "Primary", color: "🟦" },
+      { sid: 2, name: "Worker", color: "🟩" },
+    ]);
+    mocks.renameSession.mockReturnValue({ old_name: "Primary", new_name: "Scout" });
+
+    await call({ identity: [1, 111111], new_name: "Scout" });
+
+    const prompt = mocks.requestOperatorApproval.mock.calls[0]![0] as string;
+    // In multi-session mode, the proxy prepends the nametag — the raw prompt should NOT start with it
+    expect(prompt.startsWith("🟦")).toBe(false);
+    expect(prompt).toContain("🔒");
+  });
+
+  // =========================================================================
+  // Broadcast notification (task 027)
+  // =========================================================================
+
+  it("broadcasts session_renamed service message to all active sessions after rename", async () => {
+    mocks.listSessions
+      .mockReturnValueOnce([{ sid: 1, name: "Primary", color: "🟦" }])  // for collision check
+      .mockReturnValue([                                                   // for broadcast
+        { sid: 1, name: "Primary", color: "🟦" },
+        { sid: 2, name: "Worker", color: "🟩" },
+      ]);
+    mocks.renameSession.mockReturnValue({ old_name: "Primary", new_name: "Scout" });
+
+    await call({ identity: [1, 111111], new_name: "Scout" });
+
+    expect(mocks.deliverServiceMessage).toHaveBeenCalledWith(
+      1, expect.stringContaining("Scout"), "session_renamed",
+      expect.objectContaining({ sid: 1, old_name: "Primary", new_name: "Scout" }),
+    );
+    expect(mocks.deliverServiceMessage).toHaveBeenCalledWith(
+      2, expect.stringContaining("Scout"), "session_renamed",
+      expect.objectContaining({ sid: 1, old_name: "Primary", new_name: "Scout" }),
+    );
+  });
+
+  it("does not broadcast when rename fails (SESSION_NOT_FOUND)", async () => {
+    mocks.listSessions.mockReturnValue([{ sid: 1, name: "Primary" }]);
+    mocks.renameSession.mockReturnValue(null);
+
+    await call({ identity: [1, 111111], new_name: "Scout" });
+
+    expect(mocks.deliverServiceMessage).not.toHaveBeenCalled();
+  });
+
+  // =========================================================================
+  // Announcement message update (task 027)
+  // =========================================================================
+
+  it("updates pinned announcement message text after rename", async () => {
+    mocks.listSessions.mockReturnValue([{ sid: 1, name: "Primary", color: "🟦" }]);
+    mocks.renameSession.mockReturnValue({ old_name: "Primary", new_name: "Scout" });
+    mocks.getSessionAnnouncementMessage.mockReturnValue(99);
+    mocks.getSession.mockReturnValue({ sid: 1, name: "Scout", color: "🟦" });
+
+    await call({ identity: [1, 111111], new_name: "Scout" });
+
+    expect(mocks.bypassProxy).toHaveBeenCalled();
+    expect(mocks.editMessageText).toHaveBeenCalledWith(42, 99, "🟦 🤖 Scout\nSession 1 — 🟢 Online");
+  });
+
+  it("does not attempt edit when no announcement message is present", async () => {
+    mocks.listSessions.mockReturnValue([{ sid: 1, name: "Primary" }]);
+    mocks.renameSession.mockReturnValue({ old_name: "Primary", new_name: "Scout" });
+    mocks.getSessionAnnouncementMessage.mockReturnValue(undefined);
+
+    await call({ identity: [1, 111111], new_name: "Scout" });
+
+    expect(mocks.editMessageText).not.toHaveBeenCalled();
   });
 });

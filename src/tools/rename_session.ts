@@ -1,7 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { toResult, toError } from "../telegram.js";
-import { listSessions, renameSession } from "../session-manager.js";
+import { getApi, toResult, toError, resolveChat } from "../telegram.js";
+import { listSessions, renameSession, getSession, getSessionAnnouncementMessage, activeSessionCount } from "../session-manager.js";
+import { deliverServiceMessage } from "../session-queue.js";
+import { bypassProxy } from "../outbound-proxy.js";
 import { requireAuth } from "../session-gate.js";
 import { IDENTITY_SCHEMA } from "./identity-schema.js";
 import { requestOperatorApproval } from "../built-in-commands.js";
@@ -62,8 +64,15 @@ export function register(server: McpServer) {
       }
 
       const currentName = current?.name ?? `SID ${sid}`;
+
+      // In single-session mode the outbound proxy won't add a nametag header,
+      // so compose it inline. In multi-session mode the proxy handles it.
+      const manualNametag = activeSessionCount() < 2
+        ? `${current?.color ? `${current.color} ` : ""}🤖 \`${currentName}\`\n`
+        : "";
+
       const decision = await requestOperatorApproval(
-        `🔒 *Session Rename Request*\n\nSession *${currentName}* (SID ${sid}) wants to rename itself to *${trimmed}*.\n\nApprove?`,
+        `${manualNametag}🔒 *Session Rename Request*\n\nSession *${currentName}* (SID ${sid}) wants to rename itself to *${trimmed}*.\n\nApprove?`,
       );
 
       if (decision === "denied" || decision === "send_failed") {
@@ -87,6 +96,30 @@ export function register(server: McpServer) {
           code: "SESSION_NOT_FOUND",
           message: `Session ${sid} not found.`,
         });
+      }
+
+      // Notify all active sessions of the rename.
+      for (const s of listSessions()) {
+        deliverServiceMessage(s.sid, `Session renamed: ${result.old_name} → ${result.new_name}`, "session_renamed", {
+          sid,
+          old_name: result.old_name,
+          new_name: result.new_name,
+        });
+      }
+
+      // Update the pinned session announcement message to reflect the new name.
+      const announcementMsgId = getSessionAnnouncementMessage(sid);
+      if (announcementMsgId !== undefined) {
+        const chatId = resolveChat();
+        if (typeof chatId === "number") {
+          const renamedSession = getSession(sid);
+          const colorPrefix = renamedSession?.color ? `${renamedSession.color} ` : "";
+          const updatedText = `${colorPrefix}🤖 ${trimmed}\nSession ${sid} — 🟢 Online`;
+          // Use bypassProxy so the outbound proxy doesn't double-prepend a nametag.
+          void bypassProxy(() =>
+            getApi().editMessageText(chatId, announcementMsgId, updatedText),
+          ).catch(() => {});
+        }
       }
 
       return toResult({ sid, old_name: result.old_name, new_name: result.new_name });
